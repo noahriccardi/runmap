@@ -178,7 +178,17 @@ export class Engine {
     const tok = this.get("token"), keys = this.get("keys");
     if (!tok || !keys) throw new Error("Strava is not connected.");
     if (tok.expires_at < Date.now() / 1000 + 120) {
-      const fresh = await services.token(keys, { grant_type: "refresh_token", refresh_token: tok.refresh_token });
+      let fresh;
+      try {
+        fresh = await services.token(keys, { grant_type: "refresh_token", refresh_token: tok.refresh_token });
+      } catch (err) {
+        if (err instanceof services.Unreachable && globalThis.navigator?.onLine !== false &&
+            !await services.canSignIn(keys.relay)) {
+          throw new Error("Strava is not letting this page renew its sign-in. Press Disconnect (then Cancel, " +
+                          "to keep your runs) and follow the note under Link Strava.");
+        }
+        throw err;
+      }
       const { access_token, refresh_token, expires_at } = fresh;
       await this.set("token", { ...tok, access_token, refresh_token, expires_at });   // the old one stops working at once
     }

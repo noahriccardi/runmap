@@ -75,6 +75,12 @@ upgraded.resume();
 await upgraded.queue;
 assert.ok(Math.abs(upgraded.state().unique - s.unique) < 0.01);
 
+// a sign-in that cannot be renewed says what to do
+await upgraded.set("keys", { id: "12345", secret: "s".repeat(40), relay: "http://127.0.0.1:1/" });
+await upgraded.set("token", { ...upgraded.get("token"), expires_at: 0 });
+await assert.rejects(upgraded.accessToken(), /Disconnect/);
+await upgraded.set("keys", { id: "12345", secret: "s".repeat(40) });
+
 await upgraded.disconnect(true);
 assert.equal(upgraded.state().connected, false);
 assert.equal(upgraded.state().runs.length, 0);
