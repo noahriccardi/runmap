@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RunMap</title>
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside>
+  <header>
+    <h1>RunMap</h1>
+    <select id="units" aria-label="Units"><option value="mi">miles</option><option value="km">km</option></select>
+  </header>
+
+  <div id="status" role="status" hidden></div>
+
+  <section class="tiles">
+    <div><b id="t-distance">0</b><span>total distance run</span></div>
+    <div><b id="t-unique">0</b><span>road and path covered</span></div>
+    <div><b id="t-runs">0</b><span>activities</span></div>
+    <div><b id="t-month">0</b><span>new road in last 30 days</span></div>
+  </section>
+
+  <details id="data" open>
+    <summary>Your data</summary>
+    <div id="connected" hidden>
+      <p id="who"></p>
+      <button id="sync" class="primary">Sync now</button>
+      <button id="rescan">Full rescan</button>
+      <button id="disconnect">Disconnect</button>
+    </div>
+    <form id="keys">
+      <p><b>Link Strava</b> (automatic updates, needs a Strava subscription)</p>
+      <ol>
+        <li>Open <a href="https://www.strava.com/settings/api" target="_blank" rel="noopener">strava.com/settings/api</a> and create an app.</li>
+        <li>Set <i>Authorization Callback Domain</i> to <code id="domain">this site's address</code>.</li>
+        <li>Paste its two values here.</li>
+      </ol>
+      <input id="client-id" placeholder="Client ID" inputmode="numeric" autocomplete="off">
+      <input id="client-secret" placeholder="Client Secret" type="password" autocomplete="off">
+      <div id="blocked" class="warn" hidden>
+        <p>Strava is not letting web pages sign in directly. Importing your export file still works.
+          To link Strava anyway, set up the small free relay described in the
+          <a href="https://github.com/noahriccardi/runmap#if-strava-blocks-sign-in" target="_blank" rel="noopener">instructions</a>
+          and paste its address below.</p>
+      </div>
+      <input id="relay" placeholder="Sign-in relay address (usually leave empty)" autocomplete="off">
+      <button class="primary">Connect with Strava</button>
+    </form>
+    <p><b>Import your history</b> (free). On strava.com go to Settings, My Account,
+      <i>Download your account</i>, then <i>Request download</i>
+      (<a href="https://support.strava.com/en-us/articles/15401919-how-do-i-export-my-strava-data" target="_blank" rel="noopener">Strava's guide</a>).
+      Choose the ZIP from the email here. Single GPX, TCX and FIT files work too.</p>
+    <p><b>Coming from the old RunMap?</b> Choose <code>runmap.db</code> from its <code>data</code> folder.</p>
+    <input id="file" type="file" accept=".zip,.gpx,.tcx,.fit,.gz,.db,.json">
+    <label class="check"><input id="walks" type="checkbox"> Count walks and hikes too</label>
+    <p>Your runs are saved only in this browser. <button id="backup" type="button">Download a backup</button>
+      now and then: some browsers, Safari especially, clear saved data for sites you have not used in a while.
+      Choose the backup file above to restore it.</p>
+  </details>
+
+  <section>
+    <h2>Areas</h2>
+    <div id="areas"></div>
+    <form id="search">
+      <input id="q" placeholder="City, county, state or neighborhood">
+      <button>Find</button>
+    </form>
+    <div class="row">
+      <button id="suggest">Suggest from my runs</button>
+      <button id="draw">Draw an area</button>
+    </div>
+    <ul id="results"></ul>
+  </section>
+
+  <section>
+    <h2>Runs</h2>
+    <table>
+      <thead><tr><th>Date</th><th>Run</th><th>Distance</th><th>New road</th></tr></thead>
+      <tbody id="runs"></tbody>
+    </table>
+    <button id="more" hidden>Show more</button>
+  </section>
+</aside>
+
+<main>
+  <canvas id="map" aria-label="Map of roads run and not yet run"></canvas>
+  <div class="bar">
+    <button id="zoom-in" aria-label="Zoom in">+</button>
+    <button id="zoom-out" aria-label="Zoom out">&minus;</button>
+    <button id="fit">My runs</button>
+    <button id="load">Load roads here</button>
+    <select id="base" aria-label="Background">
+      <option value="map">Street map</option>
+      <option value="satellite">Satellite</option>
+      <option value="hybrid">Hybrid</option>
+      <option value="none">No background</option>
+    </select>
+  </div>
+  <div class="legend">
+    <span><i class="done"></i>Run</span>
+    <span><i class="open"></i>Not yet</span>
+    <span><i class="track"></i>Selected run</span>
+    <span><i class="fresh"></i>New on that run</span>
+  </div>
+  <div id="hint" hidden></div>
+  <div class="credit"><span id="imagery" hidden>Imagery: USDA, USGS The National Map &middot; </span>&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
