@@ -52,6 +52,7 @@ export class Engine {
     for (const w of await this.store.all("ways")) this.addRoad(w);
     for (const { key } of await this.store.all("tiles")) this.tiles.add(key);
     this.centre(this.halves.keys());
+    this.roads.consolidate();
   }
 
   /** Drop roads saved under older rules. Runs, areas and the Strava link are kept. */
@@ -345,8 +346,8 @@ export class Engine {
   }
 
   // ---- roads ------------------------------------------------------------------
-  addRoad({ id, name, coords, half }) {
-    this.roads.add(id, name, coords);
+  addRoad({ id, name, coords, half, kind }) {
+    this.roads.add(id, name, coords, kind);
     if (half && !geo.KEEP_SPLIT.has(name) && this.roads.ways.has(id)) {
       if (!this.halves.has(name)) this.halves.set(name, new Map());
       this.halves.get(name).set(id, this.roads.ways.get(id).pts);
@@ -392,13 +393,33 @@ export class Engine {
         if (way.half) names.add(way.name);
       }
       const fresh = new Set(added.map(w => w.id));
-      const moved = new Set([...this.centre(names)].filter(id => !fresh.has(id)));
+      const centred = this.centre(names);
+      const folded = this.roads.consolidate(new Set([...fresh, ...centred]));
+      const moved = new Set([...centred, ...folded].filter(id => !fresh.has(id)));
       if (moved.size) await this.forget(moved);
       await this.store.put("ways", added);
       await this.store.put("tiles", group.map(key => ({ key })));
       for (const key of group) this.tiles.add(key);
       this.changed();
     }
+  }
+
+  /** What the map data holds at a spot, and what this map did with each road or path there. */
+  async check(lat, lon) {
+    const found = await services.explain(lat, lon);
+    return found.map(({ id, tags, why }) => {
+      const way = this.roads.ways.get(id);
+      let result = why ? "Left out: " + why + "." : "Counts.";
+      if (!why && !way) result = "Counts, but roads here have not been downloaded yet.";
+      else if (!why && way.lengths.every(v => !v)) {
+        const to = [...way.alias.values()].find(list => list.length);
+        if (to) result = `Counts as part of ${this.roads.ways.get(to[0][0]).name || "the road or path"} beside it.`;
+        else if (way.alias.size) result = "A short link beside a road, not counted on its own.";
+        else result = "Drawn as one line with the other side of the street.";
+      }
+      return { name: tags.name || "No name", type: tags.highway, result,
+        tags: Object.entries(tags).map(([k, v]) => `${k}=${v}`).join(", "), id };
+    });
   }
 
   unmatched() { return [...this.acts.values()].filter(a => !a.hits); }

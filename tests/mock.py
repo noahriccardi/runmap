@@ -1,5 +1,5 @@
 """Stand-in for Strava, Overpass and Nominatim: a synthetic street grid. Port 8999."""
-import json, re, sys, urllib.parse
+import json, math, re, sys, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LAT0, LON0, DY, DX = 44.90, -93.20, 0.002, 0.0028   # blocks ~220 m
@@ -104,7 +104,7 @@ EXTRAS += [
     ("steps to a door", {"highway": "steps", **N}, seg(9, 2), False),
     ("footbridge", {"highway": "footway", "bridge": "yes", **N}, seg(10, 2), True),
     ("underpass", {"highway": "footway", "tunnel": "yes", **N}, seg(11, 2), True),
-    ("signed walkway", {"highway": "footway", "foot": "designated", **N}, seg(12, 2), True),
+    ("signed walkway", {"highway": "footway", "foot": "designated", **N}, seg(12, 2), False),
     ("nameless bikeway", {"highway": "cycleway", **N}, seg(13, 2), True),
     ("building drawn as a way", {"highway": "footway", "building": "apartments"}, seg(14, 2), False),
     ("indoor corridor", {"highway": "footway", "indoor": "yes"}, seg(15, 2), False),
@@ -119,11 +119,53 @@ EXTRAS += [
     ("trail through grounds", {"highway": "cycleway", "bicycle": "designated"}, seg(16, 1), True),
     ("college bikeway", {"highway": "cycleway", **N}, seg(17, 1), False),
     ("college walk", {"highway": "footway"}, seg(18, 1), False),
-    ("park walk", {"highway": "footway", **N}, seg(6, 3), True),
-    ("park paved path", {"highway": "path", "surface": "asphalt", **N}, seg(7, 3), True),
+    ("park walk", {"highway": "footway", **N}, seg(6, 3), False),
+    ("park paved path", {"highway": "path", "surface": "asphalt", **N}, seg(7, 3), False),
     ("park dirt path", {"highway": "path", **N}, seg(8, 3), False),
     ("park service road", {"highway": "service", **N}, seg(9, 3), False),
 ]
+
+# cemeteries, parks and other grounds
+EXTRAS += [
+    ("cemetery drive", {"highway": "service"}, seg(6, 27), False),
+    ("cemetery path", {"highway": "footway"}, seg(7, 27), False),
+    ("cemetery lane", {"highway": "residential"}, seg(8, 27), False),
+    ("road through cemetery", {"highway": "tertiary"}, seg(9, 27), True),
+    ("park named walk", {"highway": "footway"}, seg(6, 3, dj=0.75), False),
+    ("park trail", {"highway": "cycleway"}, seg(7, 3, dj=0.75), True),
+    ("park nameless bikeway", {"highway": "cycleway", **N}, seg(8, 3, dj=0.75), False),
+    ("park road", {"highway": "service"}, seg(9, 3, dj=0.75), True),
+    ("playground path", {"highway": "footway"}, seg(11, 27), False),
+    ("churchyard walk", {"highway": "footway"}, seg(13, 27), False),
+    ("shopping centre walk", {"highway": "footway"}, seg(15, 27), False),
+    ("shopping district street", {"highway": "residential"}, seg(16, 27), True),
+]
+# tags that must not wipe a real street off the map
+EXTRAS += [
+    ("avenue marked no walking", {"highway": "tertiary", "foot": "no"}, seg(6, 22), True),
+    ("temporarily closed street", {"highway": "residential", "access": "no"}, seg(7, 22), True),
+    ("private street", {"highway": "residential", "access": "private"}, seg(8, 22), False),
+    ("street being rebuilt", {"highway": "construction", "construction": "residential"}, seg(9, 22), True),
+    ("footway being built", {"highway": "construction", "construction": "footway"}, seg(10, 22), False),
+    ("city highway", {"highway": "trunk", "maxspeed": "35 mph"}, seg(11, 22), True),
+    ("expressway", {"highway": "trunk", "expressway": "yes", "maxspeed": "55 mph"}, seg(12, 22), False),
+    ("East 3 Ave", {"highway": "service"}, seg(7, 1, dj=0.75), True),     # a piece of a street, on school land
+]
+
+# two roundabouts with four streets each: one 10 m across, one 30 m across
+def roundabout(first_id, i, j, radius):
+    lat, lon = LAT0 + (j + 0.5) * DY, LON0 + (i + 0.5) * DX
+    at = lambda angle, r: (lat + r * math.cos(angle) / 111195,
+                           lon + r * math.sin(angle) / (111195 * math.cos(math.radians(lat))))
+    ring = [at(math.radians(a), radius) for a in range(0, 361, 30)]
+    ring[-1] = ring[0]
+    ways = [(first_id, {"highway": "residential", "junction": "roundabout"}, ring)]
+    for n, quarter in enumerate((0, 3, 6, 9)):
+        ways.append((first_id + 1 + n, {"highway": "residential", "name": f"Circle {first_id} leg {n}"},
+                     [ring[quarter], at(math.radians(quarter * 30), radius + 60)]))
+    return ways
+
+CIRCLES = roundabout(7000, 20, 27, 5) + roundabout(7100, 22, 27, 15)
 
 def area(i, tags, geometry):
     return {"type": "way", "id": i, "tags": tags, "geometry": geometry}
@@ -136,6 +178,10 @@ GROUNDS = [
         {"type": "way", "role": "outer", "geometry": ring(17.02, 1.1, 18.98, 1.9)}]},
     area(9205, {"leisure": "park"}, ring(6.02, 3.1, 9.98, 3.9)),
     area(9206, {"landuse": "residential"}, ring(6.02, 6.1, 9.98, 6.9)),     # an ordinary neighbourhood
+    area(9207, {"landuse": "cemetery"}, ring(6.02, 27.1, 9.98, 27.9)),
+    area(9208, {"leisure": "playground"}, ring(11.02, 27.1, 11.98, 27.9)),
+    area(9209, {"amenity": "place_of_worship"}, ring(13.02, 27.1, 13.98, 27.9)),
+    area(9210, {"landuse": "retail"}, ring(15.02, 27.1, 16.98, 27.9)),
 ]
 
 def matches(tags, flt):                     # Overpass tag-filter semantics
@@ -148,6 +194,16 @@ def matches(tags, flt):                     # Overpass tag-filter semantics
         else: ok = tags.get(key) != val
         if not ok: return False
     return True
+
+def distance(point, coords):               # metres from a point to a line
+    k = math.cos(math.radians(point[0]))
+    xy = [((b - point[1]) * 111195 * k, (a - point[0]) * 111195) for a, b in coords]
+    best = 1e9
+    for (ax, ay), (bx, by) in zip(xy, xy[1:]):
+        vx, vy = bx - ax, by - ay
+        t = max(0, min(1, -(ax * vx + ay * vy) / (vx * vx + vy * vy or 1)))
+        best = min(best, math.hypot(ax + t * vx, ay + t * vy))
+    return best
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -216,12 +272,16 @@ class H(BaseHTTPRequestHandler):
         everything = [(i, {"highway": "residential", "name": n}, c) for i, n, c in grid_ways()]
         everything += [(5000 + k, {key: v for key, v in {"name": n, **t}.items() if v is not None}, c)
                        for k, (n, t, c, _) in enumerate(EXTRAS)]
-        clauses = re.findall(r'way\.all((?:\[[^\]]*\])+);', query)    # none = the old query
+        everything += CIRCLES
+        clauses = [f for f in re.findall(r'way((?:\[[^\]]*\])+)\(', query) if '"highway"' in f]
+        around = re.search(r'\(around:(\d+),(-?[\d.]+),(-?[\d.]+)\)', query)
+        if around:                              # "what is at this spot?"
+            reach, lat, lon = map(float, around.groups())
+            near = lambda coords: distance((lat, lon), coords) <= reach
         els = [{"type": "way", "id": i, "tags": t, "geometry": [{"lat": a, "lon": b} for a, b in c]}
-               for i, t, c in everything
-               if near(c) and (not clauses or any(matches(t, f) for f in clauses))]
+               for i, t, c in everything if near(c) and any(matches(t, f) for f in clauses)]
         wanted = [f for f in re.findall(r'(?:way|relation)((?:\[[^\]]*\])+)\(', query)
-                  if '"leisure"' in f or '"amenity"' in f or '"landuse"' in f]
+                  if '"leisure"' in f or '"amenity"' in f or '"landuse"' in f or '"tourism"' in f]
         els += [a for a in GOLF + PARKING + GROUNDS if any(matches(a["tags"], f) for f in wanted)]
         self.out({"elements": els})
 

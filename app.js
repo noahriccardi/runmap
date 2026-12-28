@@ -11,6 +11,7 @@ const OPEN_ZOOM = 13;                 // untraveled roads are drawn from this zo
 let state = null, roads = { covered: [], open: [], names: [] }, selected = null;
 let aerial = false, hybrid = false;
 let outlines = [], draft = null, shown = 25, fitted = false, settled = false, signature = "";
+let checking = false, checked = "";
 let units = "mi";
 try { units = localStorage.getItem("units") || "mi"; } catch (e) { /* private window */ }
 
@@ -201,7 +202,7 @@ function drawLayers() {
     ...(draft ? [{ lines: [map.prepare([draft])[0]], color: "#c2255c", width: 3 }] : []),
   ];
   map.labels = hybrid ? roads.names : [];
-  if (!draft) {
+  if (!draft && !checking) {
     const unnamed = hybrid && map.zoom >= 14 && roads.unnamed;
     $("hint").hidden = map.zoom >= OPEN_ZOOM && !unnamed;
     $("hint").textContent = unnamed ? "Press Load roads here to get street names for this view." :
@@ -322,6 +323,7 @@ $("suggest").onclick = guard(async () => {
   offer(await services.placesAt(...point), "area");
 });
 $("draw").onclick = act(async () => {
+  if (checking) stopChecking();
   if (!draft) {
     draft = [];
     map.onclick = point => { draft.push(point); drawLayers(); };
@@ -341,6 +343,53 @@ $("draw").onclick = act(async () => {
   const ring = [...corners, corners[0]].map(([lat, lon]) => [lon, lat]);
   await engine.addArea(name, "neighborhood", { type: "Polygon", coordinates: [ring] });
 });
+
+// ---- "why is that road missing?" --------------------------------------------
+function stopChecking() {
+  checking = false;
+  map.onclick = null;
+  $("why").textContent = "Check a road";
+  drawLayers();
+}
+$("why").onclick = guard(async () => {
+  if (checking) return stopChecking();
+  if (draft) throw new Error("Finish the area you are drawing first.");
+  checking = true;
+  $("why").textContent = "Cancel check";
+  $("check").hidden = true;
+  $("hint").hidden = false;
+  $("hint").textContent = "Click the road or path you want to check.";
+  map.onclick = guard(showSpot);
+});
+async function showSpot([lat, lon]) {
+  stopChecking();
+  $("check").hidden = false;
+  $("copy").hidden = true;
+  $("found").replaceChildren(el("p", "Looking up this spot…"));
+  let found;
+  try {
+    found = await engine.check(lat, lon);
+  } catch (err) {
+    $("found").replaceChildren(el("p", err.message));
+    return;
+  }
+  const spot = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+  $("found").replaceChildren(...found.map(w => {
+    const item = el("p");
+    item.append(el("b", w.name), ` (${w.type.replaceAll("_", " ")}) `, el("br"), w.result);
+    return item;
+  }));
+  if (!found.length) $("found").append(el("p", "OpenStreetMap has no road or path within 30 metres of that spot."));
+  checked = [`RunMap road check at ${spot}`,
+    ...found.map(w => `way ${w.id}: ${w.name} | ${w.result} | ${w.tags}`)].join("\n");
+  $("copy").hidden = false;
+  $("copy").textContent = "Copy details";
+}
+$("copy").onclick = guard(async () => {
+  await navigator.clipboard.writeText(checked);
+  $("copy").textContent = "Copied";
+});
+$("close").onclick = () => { $("check").hidden = true; };
 
 // Only one tab may work with the saved data at a time.
 function onlyTab() {

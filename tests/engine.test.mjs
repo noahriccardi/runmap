@@ -30,6 +30,15 @@ const wrong = cases.filter(([, keep], k) => ids.has(5000 + k) !== keep).map(([n]
 assert.deepEqual(wrong, []);
 console.log(cases.length, "road-rule cases pass");
 
+// ---- very small roundabouts are crossings -----------------------------------
+const byId = new Map(roads.map(r => [r.id, r]));
+assert.ok(!byId.has(7000), "the 10 m circle is gone");
+assert.ok(byId.has(7100), "the 30 m circle stays");
+const middles = [1, 2, 3, 4].map(n => String(byId.get(7000 + n).coords[0]));
+assert.equal(new Set(middles).size, 1, "streets meet in the middle of the tiny circle");
+assert.equal(byId.get(7101).coords.length, 2);
+console.log("tiny roundabouts become crossings, larger ones stay");
+
 // ---- a whole session --------------------------------------------------------
 const store = memoryStore();
 const app = await Engine.open(store);
@@ -115,6 +124,74 @@ const drawn = pair.lines(LAT - 0.02, LON - 0.02, LAT + 0.02, LON + 0.02, true).o
   .map(l => Math.round((l[0][0] - LAT) * KY));
 assert.deepEqual(drawn.sort((a, b) => a - b), [-305, -295, 0]);
 console.log("narrow medians merge, Summit and wide ones stay split");
+
+// ---- paths beside roads -----------------------------------------------------
+const trace = points => {
+  const out = [];
+  for (let k = 1; k < points.length; k++) {
+    const [a, b] = [points[k - 1], points[k]];
+    for (let f = 0; f < 1; f += 0.02) out.push(xy(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f));
+  }
+  return out;
+};
+const shape = (id, name, kind, ...points) => ({ id, name, kind, coords: points.map(p => xy(...p)), half: false });
+const riverside = await Engine.open(memoryStore());
+const index = riverside.roads;
+const shownM = id => index.ways.get(id).lengths.reduce((t, v) => t + v, 0);
+// the trail arrives first, before the road beside it has been downloaded
+riverside.addRoad(shape(302, "River Trail", "bike", [0, 30], [600, 30]));
+const before = index.match(trace([[0, 30], [600, 30]]));
+assert.deepEqual(Object.keys(before), ["302"]);
+assert.deepEqual([...index.consolidate()], []);
+for (const w of [shape(301, "River Road", "road", [0, 0], [600, 0]),
+  shape(303, "", "walk", [0, 14], [600, 14]),                       // a second path between them
+  shape(304, "Cross Path", "walk", [300, -150], [300, 150]),        // crosses the road
+  shape(305, "Fork Trail", "bike", [0, -10], [250, -10], [400, -160]),   // leaves the road
+  shape(306, "Far Trail", "bike", [0, -250], [600, -250]),          // parallel, but its own route
+  shape(307, "Loop Trail", "bike", [0, 300], [600, 300]),
+  shape(308, "", "walk", [0, 306], [600, 306]),                     // beside that trail
+  shape(309, "Park Drive", "service", [0, -400], [600, -400]),
+  shape(310, "Trail Link", "bike", [450, -12], [450, 12])]) riverside.addRoad(w);     // short, across the road
+assert.ok(index.consolidate().has(302), "runs that used the trail must be matched again");
+assert.equal(shownM(302), 0);
+assert.equal(shownM(303), 0);
+assert.ok(shownM(304) > 280, "a crossing path stays");
+assert.ok(shownM(305) > 120 && shownM(305) < 300, "only the part beside the road is folded: " + shownM(305));
+assert.ok(shownM(306) > 590 && shownM(307) > 590);
+assert.equal(shownM(308), 0);
+assert.equal(shownM(310), 0);
+assert.deepEqual(index.match(trace([[450, -12], [450, 12]])), {}, "crossing a street still does not mark it");
+assert.ok(Math.abs(shownM(301) - 600) < 1);
+assert.deepEqual([...index.consolidate()], [], "doing it again changes nothing");
+// running the trail, 30 m from the road, counts the road
+const ran = index.match(trace([[0, 30], [600, 30]]));
+assert.deepEqual(Object.keys(ran), ["301"]);
+assert.ok(ran["301"].length > 45, "nearly every piece of the road: " + ran["301"].length);
+await riverside.saveActivity({ id: "r1", source: "file", name: "trail", type: "Run", start: "2026-01-01T00:00:00Z",
+  distance: 600, points: trace([[0, 30], [600, 30]]) });
+await riverside.saveActivity({ id: "r2", source: "file", name: "road", type: "Run", start: "2026-02-01T00:00:00Z",
+  distance: 600, points: trace([[0, 0], [600, 0]]) });
+for (const a of riverside.acts.values()) a.hits = index.match(a.points);
+const twice = riverside.coverage();
+assert.ok(Math.abs(twice.unique - 600) < 15, "trail then road counts once: " + twice.unique);
+assert.ok(twice.runs[1].new < 15);
+// a trail that mostly follows a road but swings out for a while is folded whole
+const bend = new geo.RoadIndex();
+bend.add(1, "Boulevard", [xy(0, 0), xy(600, 0)], "road");
+bend.add(2, "Bluff Trail", [xy(0, 20), xy(250, 20), xy(300, 42), xy(350, 20), xy(600, 20)], "bike");
+bend.consolidate();
+assert.equal(bend.ways.get(2).lengths.reduce((t, v) => t + v, 0), 0);
+console.log("paths beside roads are counted once; crossing and separate paths stay");
+
+// ---- asking about a spot ----------------------------------------------------
+const spot = await Engine.open(memoryStore());
+const mid = (i, j) => [44.90 + (j + 0.5) * 0.002, -93.20 + (i + 0.5) * 0.0028];
+const why = async (i, j) => (await spot.check(...mid(i, j))).map(w => `${w.name}: ${w.result}`);
+assert.deepEqual(await why(6, 27), ["cemetery drive: Left out: inside a cemetery."]);
+assert.deepEqual(await why(8, 22), ["private street: Left out: marked private."]);
+assert.match((await why(9, 22))[0], /street being rebuilt: Counts/);
+assert.match((await why(20, 27)).join(" "), /very small roundabout/);
+console.log("the road check explains what was left out");
 console.log("ALL ENGINE TESTS PASSED");
 cleanup();
 process.exit(0);

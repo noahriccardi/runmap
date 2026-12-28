@@ -64,25 +64,43 @@ not include your Strava keys.
 * **Total distance run** is everything you ran, new or not.
 * **Road and path covered** counts each stretch once. Run it twice and it counts once.
 * **New road** for a run is what no earlier run had covered.
-* Roads come from OpenStreetMap: streets, and paved trails, bikeways and footpaths. Freeways,
-  private roads, alleys, driveways, parking lots, golf course paths, unpaved paths and mapped
-  sidewalks are left out, so running on a sidewalk credits the street. Gravel *streets* stay.
-* Service roads and footpaths count only when they look public. A service road needs a name. A
-  footpath needs a name or a public walking or biking designation, unless it is in a park or is
-  a bridge or underpass.
-* Paths and service roads on school, college, hospital, senior living and apartment grounds are
-  left out, where the map outlines those grounds. Their streets stay, as do named bike trails
-  passing through.
-* A street split by a narrow median (halves up to about 15 metres apart) is one road, drawn down
-  the middle. Wider ones stay two roads. Summit Avenue always stays two.
-* Where the map does not record a surface, footpaths and bikeways are treated as paved, and
-  paths and tracks as unpaved unless they are signed for bikes.
-* In areas too large to draw, the total can still include some golf, parking and campus paths,
-  and counts both halves of a divided street.
 * A road counts when your GPS passes within about 22 metres while heading along it, so
   crossing a street does not mark it.
+
+## What is on the map
+
+Roads and paths come from OpenStreetMap.
+
+* **Streets** stay in, whatever their surface, including ones closed for roadwork or noted as
+  closed to walking. Private streets and lanes inside cemeteries are left out.
+* **Freeways** are left out. State highways count where they work as city streets (45 mph or
+  less, or with a sidewalk).
+* **Cemeteries:** no drives, lanes or paths. Main roads passing through stay.
+* **Parks, playgrounds and playing fields:** no walking paths. Named bike trails and named park
+  roads stay.
+* **School, college, hospital, church, senior living, apartment, shop and business property:**
+  no walking paths or service roads. Streets stay, as do named bike trails passing through.
+* **Also left out:** alleys, driveways, parking lots, golf course paths, unpaved paths and
+  mapped sidewalks (running on a sidewalk credits the street).
+* A footpath needs a name, unless it is a bridge, an underpass or signed for bikes.
+* **A path beside a road** (within about 30 metres and running the same way) is part of that
+  road: one line, counted once, whichever of the two you run on. A walking path beside a bike
+  path is folded into it the same way.
+* **Divided streets:** with a narrow median (halves up to about 15 metres apart) a street is one
+  road down the middle. Wider ones stay two. Summit Avenue always stays two.
+* **Very small roundabouts** (a circle up to about 12 metres across on the map, so an island of
+  about 5 metres) are ordinary crossings. You do not need to run round them.
+* Grounds such as parks and cemeteries are only recognised where OpenStreetMap outlines them.
+* In areas too large to draw, the total is rougher: it can include some paths these rules leave
+  out, and counts both halves of a divided street.
 * The background pictures still show left-out paths. Satellite photos are US government
   imagery: they cover the United States and look soft at the closest zoom.
+
+## If a road is missing, or something should not be there
+
+Press **Check a road** at the top of the map and click the spot. It lists what OpenStreetMap has
+there and why each item is on or off your map. **Copy details** copies that list, to send to
+whoever is fixing the site.
 
 ## Privacy
 

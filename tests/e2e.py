@@ -183,6 +183,22 @@ try:
         assert any(n.startswith("East ") for n in labels) and any(n.startswith("North ") for n in labels)
         page.screenshot(path=os.path.join(TMP, "hybrid.png"))
 
+        page.evaluate("""() => {                          // "check a road", on a street in a cemetery
+            runmap.map.fit([44.9540, -93.1836, 44.9560, -93.1804]); }""")
+        page.wait_for_timeout(600)
+        page.click("#why")
+        assert "Click the road" in page.text_content("#hint")
+        x, y = page.evaluate("""() => { const m = runmap.map, w = m.project(44.955, -93.1818), k = m.scale(),
+            r = m.canvas.getBoundingClientRect();
+            return [r.left + m.width / 2 + (w[0] - m.center[0]) * k, r.top + m.height / 2 + (w[1] - m.center[1]) * k]; }""")
+        page.mouse.click(x, y)
+        page.wait_for_selector("#copy", state="visible")
+        said = page.text_content("#found")
+        assert "cemetery drive" in said and "inside a cemetery" in said, said
+        page.screenshot(path=os.path.join(TMP, "check.png"))
+        page.click("#close")
+        assert not page.is_visible("#check")
+
         _, restored = fresh_page()                        # another computer: restore the backup
         restored.set_input_files("#file", backup)
         s = idle(restored)

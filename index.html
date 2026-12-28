@@ -92,6 +92,7 @@
     <button id="zoom-out" aria-label="Zoom out">&minus;</button>
     <button id="fit">My runs</button>
     <button id="load">Load roads here</button>
+    <button id="why">Check a road</button>
     <select id="base" aria-label="Background">
       <option value="map">Street map</option>
       <option value="satellite">Satellite</option>
@@ -106,6 +107,11 @@
     <span><i class="fresh"></i>New on that run</span>
   </div>
   <div id="hint" hidden></div>
+  <div id="check" hidden>
+    <div id="found"></div>
+    <button id="copy">Copy details</button>
+    <button id="close">Close</button>
+  </div>
   <div class="credit"><span id="imagery" hidden>Imagery: USDA, USGS The National Map &middot; </span>&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div>
 </main>
 <script type="module" src="app.js"></script>

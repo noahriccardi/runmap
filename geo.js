@@ -11,6 +11,12 @@ const BREAK_M = 150;                  // a jump this long in a track is a dropou
 export const MEDIAN_M = 15;           // two halves of a street this close (middle to middle) are one road
 // Always drawn as two roads, however close the halves. Bump RULES in services.js after changing these.
 export const KEEP_SPLIT = new Set(["Summit Avenue"]);
+// A path running beside a road is counted as that road. Bump RULES after changing these.
+const ALONGSIDE_M = 30;               // this close, middle to middle (half as far again for its bends)
+const PAIRED_M = 12;                  // the same for a walking path beside a bike path
+const ALONGSIDE_DEG = 30;             // ...running the same way
+const ALONGSIDE_RUN_M = 60;           // ...for at least this far, or for most of the path
+const LEFTOVER_M = 30;                // scraps this short next to a folded stretch go with it
 
 const rad = d => d * Math.PI / 180;
 const mod = (a, n) => ((a % n) + n) % n;
@@ -172,7 +178,54 @@ export function mergeCarriageways(sides) {
     }
     out.set(wayId, [moved, hidden]);
   }
+  standIn(sides, out);
   return out;
+}
+
+/** A safety net, so merging can never wipe a street off the map: a piece stays hidden only if a
+ *  visible piece going the other way really is right beside it. */
+function standIn(sides, out) {
+  const shown = new Map();
+  const show = (a, b) => {
+    const key = cellKey(...middle(a, b));
+    if (!shown.has(key)) shown.set(key, []);
+    shown.get(key).push([a, b, bearing(a, b)]);
+  };
+  for (const [pts, hidden] of out.values()) {
+    for (let i = 0; i + 1 < pts.length; i++) if (!hidden.has(i)) show(pts[i], pts[i + 1]);
+  }
+  const covered = ([lat, lon], heading) => {
+    const cy = Math.floor(lat / CELL), cx = Math.floor(lon / CELL);
+    for (let y = cy - 1; y <= cy + 1; y++) {
+      for (let x = cx - 2; x <= cx + 2; x++) {
+        for (const [a, b, brg] of shown.get(`${y},${x}`) || []) {
+          if (Math.abs(mod(heading - brg + 180, 360) - 180) < 135) continue;
+          const { d, along } = offset([lat, lon], a, b);
+          if (d <= MEDIAN_M + 3 && along <= 8) return true;
+        }
+      }
+    }
+    return false;
+  };
+  for (const [wayId, pts] of sides) {
+    const [moved, hidden] = out.get(wayId);
+    for (const i of [...hidden].sort((a, b) => a - b)) {
+      if (covered(middle(pts[i], pts[i + 1]), bearing(pts[i], pts[i + 1]))) continue;
+      hidden.delete(i);
+      show(moved[i], moved[i + 1]);
+    }
+  }
+}
+
+/** How far a point is from the piece a-b, and how far past either end of it (metres).
+ *  kx: metres per degree of longitude there, if already known. */
+function offset([lat, lon], a, b, kx = M_PER_DEG * Math.cos(rad(lat))) {
+  const ax = (a[1] - lon) * kx, ay = (a[0] - lat) * M_PER_DEG;
+  const vx = (b[1] - a[1]) * kx, vy = (b[0] - a[0]) * M_PER_DEG;
+  const ll = vx * vx + vy * vy;
+  const free = ll === 0 ? 0 : -(ax * vx + ay * vy) / ll;
+  const t = Math.max(0, Math.min(1, free));
+  return { d: Math.hypot(ax + t * vx, ay + t * vy), along: Math.abs(free - t) * Math.sqrt(ll) };
 }
 
 /** [key, points] for each stretch of pieces sharing a key. Pieces keyed null are left out. */
@@ -188,48 +241,160 @@ export function runs(points, keys) {
   return out;
 }
 
-const sameRoad = (old, name, pts, lengths) =>
+const sameRoad = (old, name, pts, lengths, alias) =>
   old.name === name && old.pts.length === pts.length &&
   old.lengths.every((v, i) => v === lengths[i]) &&
-  old.pts.every((p, i) => p[0] === pts[i][0] && p[1] === pts[i][1]);
+  old.pts.every((p, i) => p[0] === pts[i][0] && p[1] === pts[i][1]) &&
+  old.alias.size === alias.size && [...alias].every(([i, to]) => String(old.alias.get(i)) === String(to));
 
 /** All downloaded roads, cut into pieces, searchable by location.
- *  A piece of length 0 is hidden: it is not drawn, matched or counted. */
+ *  A piece of length 0 is not drawn or counted. It is either hidden outright (the other side of a
+ *  street does its job) or folded: a path beside a road, where running it counts the road. */
 export class RoadIndex {
   constructor() {
-    this.ways = new Map();    // way id -> {name, pts, lengths, box: [south, west, north, east]}
-    this.grid = new Map();    // cell -> [[way id, piece number, a, b, heading]]
+    this.ways = new Map();    // way id -> {name, kind, pts, lengths, alias, box: [south, west, north, east]}
+    this.grid = new Map();    // cell -> [[way counted, piece counted, a, b, heading, way drawn here, others counted]]
   }
 
-  add(wayId, name, coords) {
-    if (!this.ways.has(wayId) && coords.length >= 2) this.put(wayId, name, splitWay(coords));
+  add(wayId, name, coords, kind = "road") {
+    if (this.ways.has(wayId) || coords.length < 2) return;
+    this.put(wayId, name, splitWay(coords));
+    this.ways.get(wayId).kind = kind;
   }
 
-  /** Store or replace a road already cut into pieces. True if anything changed. */
-  put(wayId, name, pts, hidden = new Set()) {
+  /** Store or replace a road already cut into pieces. True if anything changed.
+   *  alias: piece number -> [[way id, piece number], ...] that a folded piece counts as (maybe none). */
+  put(wayId, name, pts, hidden = new Set(), alias = new Map()) {
     const lengths = [];
-    for (let i = 1; i < pts.length; i++) lengths.push(hidden.has(i - 1) ? 0 : distM(pts[i - 1], pts[i]));
+    for (let i = 1; i < pts.length; i++) {
+      lengths.push(hidden.has(i - 1) || alias.has(i - 1) ? 0 : distM(pts[i - 1], pts[i]));
+    }
     const old = this.ways.get(wayId);
     if (old) {
-      if (sameRoad(old, name, pts, lengths)) return false;
+      if (sameRoad(old, name, pts, lengths, alias)) return false;
       const cells = new Set();
       for (let i = 1; i < old.pts.length; i++) cells.add(cellKey(...middle(old.pts[i - 1], old.pts[i])));
       for (const key of cells) {
-        if (this.grid.has(key)) this.grid.set(key, this.grid.get(key).filter(item => item[0] !== wayId));
+        if (this.grid.has(key)) this.grid.set(key, this.grid.get(key).filter(item => item[5] !== wayId));
       }
     }
     let s = 90, w = 180, n = -90, e = -180;
     for (const [lat, lon] of pts) {
       s = Math.min(s, lat); n = Math.max(n, lat); w = Math.min(w, lon); e = Math.max(e, lon);
     }
-    this.ways.set(wayId, { name, pts, lengths, box: [s, w, n, e] });
+    this.ways.set(wayId, { name, kind: old?.kind || "road", pts, lengths, alias, box: [s, w, n, e] });
     for (let i = 0; i < lengths.length; i++) {
-      if (!lengths[i]) continue;
+      const to = alias.get(i)?.length ? alias.get(i) : null;
+      if (!lengths[i] && !to) continue;
       const a = pts[i], b = pts[i + 1], key = cellKey(...middle(a, b));
       if (!this.grid.has(key)) this.grid.set(key, []);
-      this.grid.get(key).push([wayId, i, a, b, bearing(a, b)]);
+      this.grid.get(key).push(to ? [to[0][0], to[0][1], a, b, bearing(a, b), wayId, to.slice(1)]
+        : [wayId, i, a, b, bearing(a, b), wayId]);
     }
     return true;
+  }
+
+  /** The nearest visible piece of one of these kinds of way within reach of a point.
+   *  heading null: any direction will do. */
+  beside(point, heading, kinds, reach, skip) {
+    const [lat, lon] = point;
+    const kx = M_PER_DEG * Math.cos(rad(lat));
+    const ny = Math.ceil((reach + PIECE_M / 2) / (CELL * M_PER_DEG));
+    const nx = Math.ceil((reach + PIECE_M / 2) / (CELL * Math.max(kx, 1000)));
+    const cy = Math.floor(lat / CELL), cx = Math.floor(lon / CELL);
+    let best = null, bestD = reach;
+    for (let y = cy - ny; y <= cy + ny; y++) {
+      for (let x = cx - nx; x <= cx + nx; x++) {
+        for (const [wayId, i, a, b, brg, owner] of this.grid.get(`${y},${x}`) || []) {
+          if (wayId !== owner || !kinds.has(this.ways.get(wayId).kind)) continue;
+          if (heading !== null && angleBetween(heading, brg) > ALONGSIDE_DEG) continue;
+          const { d, along } = offset(point, a, b, kx);
+          if (along <= 8 && d <= bestD && !skip?.(wayId, i)) { best = [wayId, i]; bestD = d; }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Fold paths that run beside a road (or a walking path beside a bikeway) into it, so the pair
+   *  is drawn and counted once. Returns the ids of the ways that changed.
+   *  fresh: the ways that are new or have moved, to look only near them; null looks everywhere. */
+  consolidate(fresh = null) {
+    const near = new Set();         // squares of about 100 m around anything fresh
+    const square = ([lat, lon], dy = 0, dx = 0) => `${Math.floor(lat * 1000) + dy},${Math.floor(lon * 1000) + dx}`;
+    const mark = id => {
+      for (const p of this.ways.get(id)?.pts || []) {
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) near.add(square(p, dy, dx));
+      }
+    };
+    for (const id of fresh || []) mark(id);
+    const isPath = way => way.kind === "bike" || way.kind === "walk";
+    const due = new Set();          // the paths to look at again
+    const collect = () => {
+      for (const [id, way] of this.ways) {
+        if (isPath(way) && (!fresh || way.pts.some(p => near.has(square(p))))) due.add(id);
+      }
+    };
+    collect();
+    if (fresh) {                    // a bikeway looked at again may change what walks beside it
+      for (const id of [...due]) if (this.ways.get(id).kind === "bike") mark(id);
+      collect();
+    }
+
+    const plans = new Map();        // way id -> alias
+    const fold = (kinds, into, reach, taken) => {
+      for (const id of due) {
+        const way = this.ways.get(id);
+        if (!kinds.has(way.kind)) continue;
+        const alias = plans.get(id) || new Map();
+        const { pts } = way, count = pts.length - 1;
+        const long = pts.slice(1).map((b, i) => distM(pts[i], b));
+        const total = long.reduce((t, v) => t + v, 0);
+        const found = long.map((_, i) => {
+          if (alias.has(i)) return null;
+          const a = pts[i], b = pts[i + 1], heading = bearing(a, b);
+          const main = this.beside(middle(a, b), heading, into, reach, taken);
+          if (!main) return null;
+          const ends = [a, b].map(p => this.beside(p, heading, into, reach, taken)).filter(Boolean);
+          return [...new Map([main, ...ends].map(t => [String(t), t])).values()];
+        });
+        // keep only the stretches long enough to be a path running alongside, not one crossing over
+        const most = found.reduce((t, to, i) => t + (to ? long[i] : 0), 0) >= 0.6 * total;
+        if (most) {                     // a path that mostly follows the road may bend further out
+          found.forEach((to, i) => {
+            if (to || alias.has(i)) return;
+            const far = this.beside(middle(pts[i], pts[i + 1]), bearing(pts[i], pts[i + 1]), into, reach * 1.5, taken);
+            if (far) found[i] = [far];
+          });
+        }
+        for (let i = 0, j; i < count; i = j) {
+          let run = 0;
+          for (j = i; j < count && !found[j] === !found[i]; j++) run += long[j];
+          if (found[i] && (most || run >= ALONGSIDE_RUN_M)) for (let k = i; k < j; k++) alias.set(k, found[k]);
+        }
+        // short scraps (kinks in a folded path, little links to the road) are hidden and count nothing
+        if (alias.size || total <= LEFTOVER_M) {
+          for (let i = 0, j; i < count; i = j) {
+            let run = 0;
+            for (j = i; j < count && alias.has(j) === alias.has(i); j++) run += long[j];
+            if (alias.has(i) || run > LEFTOVER_M) continue;
+            const scrap = [];
+            for (let k = i; k < j; k++) scrap.push(this.beside(middle(pts[k], pts[k + 1]), null, into, reach, taken));
+            if (scrap.every(Boolean)) scrap.forEach((_, k) => alias.set(i + k, []));
+          }
+        }
+        if (alias.size) plans.set(id, alias);
+      }
+    };
+    fold(new Set(["bike", "walk"]), new Set(["road", "service"]), ALONGSIDE_M);
+    fold(new Set(["walk"]), new Set(["bike"]), PAIRED_M, (id, i) => plans.get(id)?.has(i));
+
+    const changed = new Set();
+    for (const id of due) {
+      const way = this.ways.get(id);
+      if (this.put(id, way.name, way.pts, new Set(), plans.get(id) || new Map())) changed.add(id);
+    }
+    return changed;
   }
 
   nearest(lat, lon, heading) {
@@ -241,7 +406,7 @@ export class RoadIndex {
     let best = null, bestScore = 1e9;
     for (let y = cy - ny; y <= cy + ny; y++) {
       for (let x = cx - nx; x <= cx + nx; x++) {
-        for (const [wayId, i, a, b, brg] of this.grid.get(`${y},${x}`) || []) {
+        for (const [wayId, i, a, b, brg, , more] of this.grid.get(`${y},${x}`) || []) {
           const turn = angleBetween(heading, brg);
           if (turn > MATCH_DEG) continue;
           const ax = (a[1] - lon) * kx, ay = (a[0] - lat) * M_PER_DEG;
@@ -250,7 +415,7 @@ export class RoadIndex {
           const t = ll === 0 ? 0 : Math.max(0, Math.min(1, -(ax * vx + ay * vy) / ll));
           const d = Math.hypot(ax + t * vx, ay + t * vy);
           const score = d + turn * 0.1;
-          if (d <= MATCH_M && score < bestScore) { best = [wayId, i]; bestScore = score; }
+          if (d <= MATCH_M && score < bestScore) { best = more ? [[wayId, i], ...more] : [[wayId, i]]; bestScore = score; }
         }
       }
     }
@@ -265,10 +430,9 @@ export class RoadIndex {
       seg.forEach(([lat, lon], i) => {
         const a = seg[Math.max(0, i - 2)], b = seg[Math.min(last, i + 2)];
         if (a[0] === b[0] && a[1] === b[1]) return;
-        const found = this.nearest(lat, lon, bearing(a, b));
-        if (found) {
-          if (!hits.has(found[0])) hits.set(found[0], new Set());
-          hits.get(found[0]).add(found[1]);
+        for (const [way, piece] of this.nearest(lat, lon, bearing(a, b)) || []) {
+          if (!hits.has(way)) hits.set(way, new Set());
+          hits.get(way).add(piece);
         }
       });
     }
